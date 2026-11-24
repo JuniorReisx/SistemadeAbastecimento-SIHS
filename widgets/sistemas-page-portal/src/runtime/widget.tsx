@@ -420,14 +420,14 @@ const Widget = (props: AllWidgetProps<any>) => {
                     <p>Sistemas de abastecimento de água da CERB</p>
                   </div>
                   <strong>{formatNumber(filtered.length)}</strong>
-                  <button
+                  {/*<button
                     type="button"
                     className="sa-export"
                     disabled={loading || filtered.length === 0}
                     onClick={() => downloadSistemasPlanilha(filtered)}
                   >
                     Exportar planilha
-                  </button>
+                  </button>*/}
                 </header>
                 <div className="sa-list__items">
                   {loading && <p className="sa-empty">Carregando sistemas…</p>}
