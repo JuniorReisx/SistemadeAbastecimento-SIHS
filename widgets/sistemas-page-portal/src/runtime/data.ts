@@ -138,10 +138,13 @@ export const captacaoGrupo = (value: string) => {
   return kinds[0]
 }
 
-export const captacaoWhere = (group: string, raws: string[]) => {
-  const matched = raws.filter((item) => captacaoGrupo(item) === group)
-  const parts = matched.map((item) => `captacao = '${sqlEscape(item)}'`)
-  if (group === 'NÃO INFORMADO') parts.push('captacao IS NULL')
+export const captacaoWhere = (groups: string[], raws: string[]) => {
+  const parts = groups.map((group) => {
+    const matched = raws.filter((item) => captacaoGrupo(item) === group)
+    const clauses = matched.map((item) => `captacao = '${sqlEscape(item)}'`)
+    if (group === 'NÃO INFORMADO') clauses.push('captacao IS NULL')
+    return clauses.length ? `(${clauses.join(' OR ')})` : ''
+  }).filter(Boolean)
   return parts.length ? `(${parts.join(' OR ')})` : '1=0'
 }
 

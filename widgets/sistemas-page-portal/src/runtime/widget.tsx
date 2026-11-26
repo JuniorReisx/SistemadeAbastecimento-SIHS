@@ -23,15 +23,17 @@ import {
   type Slice
 } from './data'
 import { useSistemasWebMap } from './webmap'
+import PortalLoader from './portal-loader'
 
 const PORTAL_SITE_URL = 'https://portaldaagua.sihs.ba.gov.br/'
 const PAGE_SIZE = 18
+const EXPORT_PIN = '0112'
 
 const Widget = (props: AllWidgetProps<any>) => {
   const mapNodeRef = React.useRef<HTMLDivElement>(null)
   const [municipio, setMunicipio] = React.useState('Todos')
-  const [tipo, setTipo] = React.useState('Todos')
-  const [captacao, setCaptacao] = React.useState('Todos')
+  const [tiposOn, setTiposOn] = React.useState<string[]>([])
+  const [captacoesOn, setCaptacoesOn] = React.useState<string[]>([])
   const [busca, setBusca] = React.useState('')
   const [dateFrom, setDateFrom] = React.useState('')
   const [dateTo, setDateTo] = React.useState('')
@@ -45,9 +47,17 @@ const Widget = (props: AllWidgetProps<any>) => {
   const [collapsed, setCollapsed] = React.useState(false)
   const [filtersOpen, setFiltersOpen] = React.useState(false)
   const [spatialHint, setSpatialHint] = React.useState(false)
+  const [filterBusy, setFilterBusy] = React.useState(false)
+  const [spatialBusy, setSpatialBusy] = React.useState(false)
+  const [pinOpen, setPinOpen] = React.useState(false)
+  const [pinValue, setPinValue] = React.useState('')
+  const [pinError, setPinError] = React.useState('')
+  const [detailOpen, setDetailOpen] = React.useState(true)
+  const filtersReady = React.useRef(false)
 
   const onSelect = React.useCallback((id: number | null) => {
     setSelectedId(id)
+    if (id != null) setDetailOpen(true)
   }, [])
   const onMunicipioRef = React.useRef<(nome: string) => void>(() => undefined)
 
@@ -105,24 +115,24 @@ const Widget = (props: AllWidgetProps<any>) => {
     const toMs = dateTo ? Date.parse(`${dateTo}T00:00:00Z`) + 86400000 : null
     return systems.filter((item) => {
       if (insideMunicipio && !insideMunicipio.has(item.id)) return false
-      if (tipo !== 'Todos' && item.tipo !== tipo) return false
-      if (captacao !== 'Todos' && item.captacao !== captacao) return false
+      if (tiposOn.length && !tiposOn.includes(item.tipo)) return false
+      if (captacoesOn.length && !captacoesOn.includes(item.captacao)) return false
       if (popOn && (item.populacao == null || item.populacao < pop)) return false
       if (fromMs != null && (item.implantacao == null || item.implantacao < fromMs)) return false
       if (toMs != null && (item.implantacao == null || item.implantacao >= toMs)) return false
       if (term && !fold(item.localidade).includes(term) && !fold(item.municipio).includes(term)) return false
       return true
     })
-  }, [systems, insideMunicipio, tipo, captacao, busca, dateFrom, dateTo, minPop])
+  }, [systems, insideMunicipio, tiposOn, captacoesOn, busca, dateFrom, dateTo, minPop])
 
   React.useEffect(() => {
     setPage(1)
-  }, [municipio, tipo, captacao, busca, dateFrom, dateTo, minPop])
+  }, [municipio, tiposOn, captacoesOn, busca, dateFrom, dateTo, minPop])
 
   const where = React.useMemo(() => {
     const parts: string[] = []
-    if (tipo !== 'Todos') parts.push(`tipo_sistema LIKE '${sqlEscape(tipo)}%'`)
-    if (captacao !== 'Todos') parts.push(captacaoWhere(captacao, captacaoOriginais))
+    if (tiposOn.length) parts.push(`(${tiposOn.map((item) => `tipo_sistema LIKE '${sqlEscape(item)}%'`).join(' OR ')})`)
+    if (captacoesOn.length) parts.push(captacaoWhere(captacoesOn, captacaoOriginais))
     const pop = Number(minPop)
     if (minPop.trim() !== '' && Number.isFinite(pop) && pop > 0) parts.push(`populacao_atendida >= ${pop}`)
     if (busca.trim()) {
@@ -136,11 +146,28 @@ const Widget = (props: AllWidgetProps<any>) => {
       parts.push(`data < DATE '${end.toISOString().slice(0, 10)}'`)
     }
     return parts.join(' AND ') || '1=1'
-  }, [tipo, captacao, captacaoOriginais, busca, dateFrom, dateTo, minPop])
+  }, [tiposOn, captacoesOn, captacaoOriginais, busca, dateFrom, dateTo, minPop])
 
   React.useEffect(() => {
     applyWhere(where)
   }, [where, applyWhere])
+
+  React.useEffect(() => {
+    if (loading) return
+    if (!filtersReady.current) {
+      filtersReady.current = true
+      return
+    }
+    setFilterBusy(true)
+    const timer = window.setTimeout(() => setFilterBusy(false), 550)
+    return () => window.clearTimeout(timer)
+  }, [loading, tiposOn, captacoesOn, busca, minPop, dateFrom, dateTo])
+
+  const runSpatial = (value: string) => {
+    setSpatialBusy(true)
+    const task = !value || value === 'Todos' ? zoomToMunicipio('') : zoomToMunicipio(value)
+    return Promise.resolve(task).finally(() => setSpatialBusy(false))
+  }
 
   const selected = filtered.find((item) => item.id === selectedId) || systems.find((item) => item.id === selectedId) || null
   const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE))
@@ -178,7 +205,11 @@ const Widget = (props: AllWidgetProps<any>) => {
   const maiores = React.useMemo(() => topSistemas(filtered), [filtered])
   const rankMax = Math.max(...ranking.map((item) => rankValue(item, rankMetric)), 1)
 
-  const activeFilters = [municipio !== 'Todos', tipo !== 'Todos', captacao !== 'Todos', Boolean(busca.trim()), minPop.trim() !== '', Boolean(dateFrom || dateTo)].filter(Boolean).length
+  const activeFilters = [municipio !== 'Todos', tiposOn.length > 0, captacoesOn.length > 0, Boolean(busca.trim()), minPop.trim() !== '', Boolean(dateFrom || dateTo)].filter(Boolean).length
+
+  const togglePick = (current: string[], key: string) => (
+    current.includes(key) ? current.filter((item) => item !== key) : [...current, key]
+  )
 
   const setDateBound = (edge: 'from' | 'to', value: string) => {
     const from = edge === 'from' ? value : dateFrom
@@ -204,23 +235,22 @@ const Widget = (props: AllWidgetProps<any>) => {
 
   const clearFilters = () => {
     setMunicipio('Todos')
-    setTipo('Todos')
-    setCaptacao('Todos')
+    setTiposOn([])
+    setCaptacoesOn([])
     setBusca('')
     setMinPop('')
     setDateFrom('')
     setDateTo('')
     setSelectedId(null)
     clearMark()
-    zoomToMunicipio('')
+    runSpatial('Todos')
   }
 
   const chooseMunicipio = (value: string) => {
     setMunicipio(value)
     setSelectedId(null)
     clearMark()
-    if (value === 'Todos') zoomToMunicipio('')
-    else zoomToMunicipio(value)
+    runSpatial(value)
   }
 
   onMunicipioRef.current = (nome: string) => {
@@ -235,12 +265,30 @@ const Widget = (props: AllWidgetProps<any>) => {
     releaseSistema()
   }
 
+  const askExportPin = () => {
+    setPinValue('')
+    setPinError('')
+    setPinOpen(true)
+  }
+
+  const confirmExport = () => {
+    if (pinValue.trim() !== EXPORT_PIN) {
+      setPinError('PIN incorreto. A exportação é só para pessoas autorizadas.')
+      return
+    }
+    setPinOpen(false)
+    setPinValue('')
+    setPinError('')
+    downloadSistemasPlanilha(filtered)
+  }
+
   const chooseSistema = (item: Sistema) => {
     if (selectedId === item.id) {
       leaveSistema()
       return
     }
     setSelectedId(item.id)
+    setDetailOpen(true)
     setView('painel')
     zoomToSistema(item.id)
   }
@@ -255,6 +303,39 @@ const Widget = (props: AllWidgetProps<any>) => {
 
   return (
     <div className={pageClass}>
+      {pinOpen && (
+        <form
+          className="sa-pin"
+          onSubmit={(event) => {
+            event.preventDefault()
+            confirmExport()
+          }}
+        >
+          <div className="sa-pin__card">
+            <strong>Exportação autorizada</strong>
+            <p>Esta função é só para pessoas autorizadas. Informe o PIN para baixar a planilha.</p>
+            <input
+              type="password"
+              inputMode="numeric"
+              autoComplete="off"
+              autoFocus
+              maxLength={8}
+              value={pinValue}
+              placeholder="PIN"
+              aria-label="PIN de autorização"
+              onChange={(event) => {
+                setPinValue(event.target.value)
+                if (pinError) setPinError('')
+              }}
+            />
+            {pinError && <em>{pinError}</em>}
+            <div className="sa-pin__actions">
+              <button type="button" onClick={() => setPinOpen(false)}>Cancelar</button>
+              <button type="submit">Exportar</button>
+            </div>
+          </div>
+        </form>
+      )}
       {isMobile && !collapsed && (
         <button type="button" className="sa-backdrop" aria-label="Fechar menu" onClick={() => setCollapsed(true)} />
       )}
@@ -336,18 +417,20 @@ const Widget = (props: AllWidgetProps<any>) => {
                 </p>
               )}
             </div>
-            <Field label="Tipo de sistema">
-              <select value={tipo} onChange={(event) => setTipo(event.target.value)}>
-                <option value="Todos">Todos</option>
-                {tipos.map((item) => <option key={item} value={item}>{titleCase(item)}</option>)}
-              </select>
-            </Field>
-            <Field label="Captação">
-              <select value={captacao} onChange={(event) => setCaptacao(event.target.value)}>
-                <option value="Todos">Todas</option>
-                {captacoes.map((item) => <option key={item} value={item}>{titleCase(item)}</option>)}
-              </select>
-            </Field>
+            <MultiPick
+              label="Tipo de sistema"
+              empty="Todos"
+              options={tipos}
+              selected={tiposOn}
+              onChange={setTiposOn}
+            />
+            <MultiPick
+              label="Captação"
+              empty="Todas"
+              options={captacoes}
+              selected={captacoesOn}
+              onChange={setCaptacoesOn}
+            />
             <Field label="População mínima">
               <input
                 type="number"
@@ -420,14 +503,15 @@ const Widget = (props: AllWidgetProps<any>) => {
                     <p>Sistemas de abastecimento de água da CERB</p>
                   </div>
                   <strong>{formatNumber(filtered.length)}</strong>
-                  {/*<button
+                  <button
                     type="button"
                     className="sa-export"
                     disabled={loading || filtered.length === 0}
-                    onClick={() => downloadSistemasPlanilha(filtered)}
+                    onClick={askExportPin}
                   >
                     Exportar planilha
-                  </button>*/}
+                  </button>
+                  <p className="sa-export__note">Somente pessoas autorizadas</p>
                 </header>
                 <div className="sa-list__items">
                   {loading && <p className="sa-empty">Carregando sistemas…</p>}
@@ -451,17 +535,39 @@ const Widget = (props: AllWidgetProps<any>) => {
 
               <article className="sa-map" aria-label="Mapa dos sistemas de abastecimento">
                 <div className="sa-map__view" ref={mapNodeRef} />
-                {loading && <div className="sa-map__status">Carregando Web Map…</div>}
+                {!error && (loading || filterBusy || spatialBusy) && (
+                  <PortalLoader
+                    overlay
+                    label={loading ? 'Carregando sistemas' : 'Aplicando filtro'}
+                  />
+                )}
                 {error && <div className="sa-map__status is-error">{error}</div>}
                 {selected && (
-                  <div className="sa-map__detail">
-                    <button type="button" className="sa-map__close" onClick={leaveSistema}>Sair</button>
-                    <strong>{selected.localidade}</strong>
-                    <span>{titleCase(selected.municipio)} · {titleCase(selected.tipo)}</span>
-                    <span>Captação {titleCase(selected.captacao)}</span>
-                    <span>População atendida {formatPopulacao(selected.populacao)}</span>
-                    <span>Data {formatDate(selected.implantacao)}</span>
-                    <span>Lat {formatCoord(selected.latitude)} · Long {formatCoord(selected.longitude)}</span>
+                  <div className={`sa-map__detail${detailOpen ? '' : ' is-collapsed'}`}>
+                    <button
+                      type="button"
+                      className="sa-map__close"
+                      aria-expanded={detailOpen}
+                      onClick={() => setDetailOpen((open) => !open)}
+                    >
+                      {detailOpen ? 'Recolher' : 'Expandir'}
+                    </button>
+                    <header>
+                      <small>Sistema selecionado</small>
+                      <strong>{selected.localidade}</strong>
+                    </header>
+                    {detailOpen && (
+                      <dl className="sa-map__facts">
+                        <div className="is-wide"><dt>Localidade</dt><dd>{selected.localidade}</dd></div>
+                        <div className="is-wide"><dt>Município</dt><dd>{titleCase(selected.municipio)}</dd></div>
+                        <div className="is-wide"><dt>Tipo de sistema</dt><dd>{titleCase(selected.tipo)}</dd></div>
+                        <div className="is-wide"><dt>Captação</dt><dd>{titleCase(selected.captacao)}</dd></div>
+                        <div><dt>População atendida</dt><dd>{formatPopulacao(selected.populacao)}</dd></div>
+                        <div><dt>Data do sistema</dt><dd>{formatDate(selected.implantacao)}</dd></div>
+                        <div><dt>Latitude</dt><dd>{formatCoord(selected.latitude)}</dd></div>
+                        <div><dt>Longitude</dt><dd>{formatCoord(selected.longitude)}</dd></div>
+                      </dl>
+                    )}
                   </div>
                 )}
               </article>
@@ -477,11 +583,11 @@ const Widget = (props: AllWidgetProps<any>) => {
                   </header>
                   <PieChart
                     slices={chartTab === 'tipo' ? tipoData : captacaoData}
-                    active={chartTab === 'tipo' ? tipo : captacao}
+                    active={chartTab === 'tipo' ? tiposOn : captacoesOn}
                     onPick={(key) => {
                       if (key === 'Outros') return
-                      if (chartTab === 'tipo') setTipo(tipo === key ? 'Todos' : key)
-                      else setCaptacao(captacao === key ? 'Todos' : key)
+                      if (chartTab === 'tipo') setTiposOn(togglePick(tiposOn, key))
+                      else setCaptacoesOn(togglePick(captacoesOn, key))
                     }}
                   />
                 </article>
@@ -603,6 +709,56 @@ const Widget = (props: AllWidgetProps<any>) => {
   )
 }
 
+const MultiPick = ({ label, empty, options, selected, onChange }: {
+  label: string
+  empty: string
+  options: string[]
+  selected: string[]
+  onChange: (next: string[]) => void
+}) => {
+  const [open, setOpen] = React.useState(false)
+  const rootRef = React.useRef<HTMLDivElement>(null)
+  React.useEffect(() => {
+    if (!open) return
+    const close = (event: MouseEvent) => {
+      if (!rootRef.current?.contains(event.target as Node)) setOpen(false)
+    }
+    document.addEventListener('mousedown', close)
+    return () => document.removeEventListener('mousedown', close)
+  }, [open])
+  const summary = selected.length === 0 ? empty : titleCase(selected[0])
+  const extra = selected.length > 1 ? selected.length - 1 : 0
+  const toggle = (value: string) => {
+    onChange(selected.includes(value) ? selected.filter((item) => item !== value) : [...selected, value])
+  }
+  return (
+    <div className={`sa-field sa-multi${open ? ' is-open' : ''}`} ref={rootRef}>
+      <span>{label}</span>
+      <button type="button" className={`sa-multi__btn${selected.length ? ' is-on' : ''}`} aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+        <b>{summary}</b>
+        {extra > 0 && <i>+{extra}</i>}
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
+      </button>
+      {open && (
+        <div className="sa-multi__menu" role="listbox" aria-multiselectable="true">
+          {selected.length > 0 && (
+            <button type="button" className="sa-multi__clear" onClick={() => onChange([])}>Limpar seleção</button>
+          )}
+          {options.map((item) => {
+            const on = selected.includes(item)
+            return (
+              <label key={item} className={on ? 'is-on' : ''}>
+                <input type="checkbox" checked={on} onChange={() => toggle(item)} />
+                <span>{titleCase(item)}</span>
+              </label>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}
+
 const Field = ({ label, children, className = '' }: { label: string, children: React.ReactNode, className?: string }) => (
   <label className={`sa-field${className ? ` ${className}` : ''}`}>
     <span>{label}</span>
@@ -633,10 +789,10 @@ const donutSlice = (start: number, sweep: number) => {
   return `M ${x1} ${y1} A 42 42 0 ${large} 1 ${x2} ${y2} L ${x3} ${y3} A 26 26 0 ${large} 0 ${x4} ${y4} Z`
 }
 
-const PieChart = ({ slices, active, onPick }: { slices: Slice[], active?: string, onPick?: (key: string) => void }) => {
+const PieChart = ({ slices, active = [], onPick }: { slices: Slice[], active?: string[], onPick?: (key: string) => void }) => {
   const [hover, setHover] = React.useState<string | null>(null)
   const total = slices.reduce((sum, item) => sum + item.value, 0)
-  const focus = hover || (active && active !== 'Todos' ? active : '')
+  const focus = hover || (active.length === 1 ? active[0] : '')
   if (!total) return <p className="sa-empty">Sem dados para o gráfico.</p>
   let cursor = -90
   const single = slices.length === 1
@@ -651,7 +807,7 @@ const PieChart = ({ slices, active, onPick }: { slices: Slice[], active?: string
             const sweep = (item.value / total) * 360
             const path = donutSlice(cursor, Math.max(sweep - 1.4, 0.6))
             cursor += sweep
-            const dim = focus && focus !== item.key
+            const dim = (active.length > 0 && !active.includes(item.key) && hover !== item.key) || (hover && hover !== item.key)
             return (
               <path
                 key={item.key}
@@ -674,7 +830,7 @@ const PieChart = ({ slices, active, onPick }: { slices: Slice[], active?: string
       </div>
       <ul>
         {slices.map((item) => (
-          <li key={item.key} className={focus === item.key ? 'is-on' : ''} onMouseEnter={() => setHover(item.key)} onMouseLeave={() => setHover(null)} onClick={() => onPick?.(item.key)}>
+          <li key={item.key} className={active.includes(item.key) || hover === item.key ? 'is-on' : ''} onMouseEnter={() => setHover(item.key)} onMouseLeave={() => setHover(null)} onClick={() => onPick?.(item.key)}>
             <i style={{ background: item.color }} />
             <span>{item.label}</span>
             <b>{Math.round((item.value / total) * 100)}%</b>
